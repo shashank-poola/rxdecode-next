@@ -10,6 +10,11 @@ import bcrypt from 'bcryptjs';
 import { PrismaClient } from '../generated/prisma/index.js';
 
 const app = express();
+
+// Basic in-memory rate limiter
+const requestCounts = new Map(); // Stores { ip: { count: number, firstRequestTime: number } }
+const WINDOW_MS = 15 * 60 * 1000; // 15 minutes
+const MAX_REQUESTS = 100; // 100 requests per IP per window
 const prisma = new PrismaClient();
 
 const PORT = process.env.PORT || 5000;
@@ -22,6 +27,41 @@ app.use(cors({
 }));
 app.use(cookieParser());
 app.use(express.json({ limit: '1mb' }));
+
+// Rate limiting middleware
+app.use((req, res, next) => {
+  const ip = req.ip;
+  const now = Date.now();
+
+  if (!requestCounts.has(ip)) {
+    requestCounts.set(ip, { count: 1, firstRequestTime: now });
+    return next();
+  }
+
+  const ipData = requestCounts.get(ip);
+
+  if (now - ipData.firstRequestTime > WINDOW_MS) {
+    // Window expired, reset count and time
+    ipData.count = 1;
+    ipData.firstRequestTime = now;
+    requestCounts.set(ip, ipData);
+    return next();
+  } else {
+    // Within current window
+    ipData.count++;
+    requestCounts.set(ip, ipData);
+
+    if (ipData.count > MAX_REQUESTS) {
+      // Calculate time until reset for better user experience
+      const timeRemainingMs = WINDOW_MS - (now - ipData.firstRequestTime);
+      const retryAfterSeconds = Math.ceil(timeRemainingMs / 1000);
+
+      res.set('Retry-After', retryAfterSeconds.toString());
+      return res.status(429).json({ error: 'Too many requests, please try again later.', retryAfterSeconds });
+    }
+    return next();
+  }
+});
 
 app.get('/health', (req, res) => {
   res.json({ ok: true, service: 'rxdecode-server' });
