@@ -4,6 +4,7 @@ import cors from 'cors';
 import cookieParser from 'cookie-parser';
 import jwt from 'jsonwebtoken';
 import bcrypt from 'bcryptjs';
+import rateLimit from 'express-rate-limit';
 
 // Prisma client generated to ../generated/prisma by prisma/schema.prisma
 // Import from the generated output to avoid relying on @prisma/client path
@@ -22,6 +23,28 @@ app.use(cors({
 }));
 app.use(cookieParser());
 app.use(express.json({ limit: '1mb' }));
+
+const limiter = rateLimit({
+  windowMs: 60 * 60 * 1000, // 1 hour window
+  max: 100, // limit each user/IP to 100 requests per windowMs
+  message: 'Too many requests from this IP or user, please try again after an hour',
+  standardHeaders: true, // Return rate limit info in the `RateLimit-*` headers
+  legacyHeaders: false, // Disable the `X-RateLimit-*` headers
+  keyGenerator: (req, res) => {
+    const token = req.cookies?.session;
+    if (token) {
+      try {
+        const payload = jwt.verify(token, JWT_SECRET);
+        return payload.userId;
+      } catch (err) {
+        // Token invalid or expired, fall back to IP
+      }
+    }
+    return req.ip;
+  }
+});
+
+app.use(limiter);
 
 app.get('/health', (req, res) => {
   res.json({ ok: true, service: 'rxdecode-server' });
